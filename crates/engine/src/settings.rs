@@ -267,9 +267,22 @@ pub fn read_settings(text: &str) -> Result<Settings, String> {
     table.try_into::<Settings>().map_err(|e| e.to_string())
 }
 
-/// Where settings, logs and the engine store live: `CRAFT_ANYTHING_CONFIG_DIR`, then a portable
-/// `portable.txt` marker next to the executable, then the platform config dir.
+static CONFIG_DIR_OVERRIDE: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
+/// Override the directory returned by [`config_dir`] without mutating process environment
+/// variables. Passing `None` clears the override.
+pub fn set_config_dir(dir: Option<PathBuf>) {
+    if let Ok(mut guard) = CONFIG_DIR_OVERRIDE.lock() {
+        *guard = dir;
+    }
+}
+
+/// Where settings, logs and the engine store live: explicit host override, `CRAFT_ANYTHING_CONFIG_DIR`,
+/// then a portable `portable.txt` marker next to the executable, then the platform config dir.
 pub fn config_dir() -> PathBuf {
+    if let Some(dir) = CONFIG_DIR_OVERRIDE.lock().ok().and_then(|g| g.clone()) {
+        return dir;
+    }
     if let Some(dir) = std::env::var_os("CRAFT_ANYTHING_CONFIG_DIR") {
         return PathBuf::from(dir);
     }
@@ -689,5 +702,15 @@ default = "Claude Code"
         let v2 = read_settings("version = 2\ndeep_mode = true\n").unwrap();
         assert_eq!(v2.version, SETTINGS_VERSION);
         assert!(v2.project_folders.is_empty() && v2.existing_files.is_none() && v2.deep_mode);
+    }
+
+    #[test]
+    fn explicit_config_dir_override_replaces_default_and_clears_cleanly() {
+        let dir = tempfile::tempdir().unwrap();
+        let expected = dir.path().join("custom-config");
+        set_config_dir(Some(expected.clone()));
+        assert_eq!(config_dir(), expected);
+        set_config_dir(None);
+        assert_ne!(config_dir(), expected);
     }
 }
