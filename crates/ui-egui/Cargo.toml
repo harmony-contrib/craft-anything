@@ -33,9 +33,12 @@ serde_json = { workspace = true }
 log = { workspace = true }
 
 [target.'cfg(not(target_env = "ohos"))'.dependencies]
-eframe = { workspace = true, features = ["accesskit"] }
+# eframe 0.37 makes native clipboard integration opt-in.
+eframe = { workspace = true, features = ["accesskit", "clipboard"] }
 
 [target.'cfg(all(not(target_arch = "wasm32"), not(target_env = "ohos")))'.dependencies]
+craft-update = { workspace = true }
+
 # Native open/save dialogs, always shown from a worker thread (never blocks a frame).
 rfd = { workspace = true }
 # Pictures pasted from the clipboard (see `paste`).
@@ -54,3 +57,7 @@ muda = { version = "0.21.2", default-features = false }
 craft-anything-testkit = { workspace = true }
 egui_kittest = { workspace = true, features = ["wgpu", "snapshot", "eframe"] }
 tempfile = "3"
+
+[target.'cfg(all(not(target_arch = "wasm32"), not(target_env = "ohos")))'.dev-dependencies]
+# Unit tests need a Linux window backend without the desktop binary's feature unification.
+eframe = { workspace = true, features = ["x11"] }

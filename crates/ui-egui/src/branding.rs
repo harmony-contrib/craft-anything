@@ -58,13 +58,14 @@ mod tests {
 
         let ctx = egui::Context::default();
         crate::CraftApp::setup_context(&ctx);
-        let output = ctx.run(Default::default(), |ctx| app.branding.unwrap().update_title(ctx));
+        let mut output = ctx.run_pass(Default::default(), |ctx| app.branding.unwrap().update_title(ctx));
         assert!(
             output
                 .viewport_output
                 .values()
                 .any(|viewport| viewport.commands.iter().any(|command| { matches!(command, egui::ViewportCommand::Title(title) if title == "Embedded App") }))
         );
+        output.textures_delta.clear();
         assert!(matches!(app.brand_icon(24.0).load_for_size(&ctx, egui::Vec2::splat(24.0)), Ok(egui::load::TexturePoll::Ready { .. })));
 
         let mut harness = egui_kittest::Harness::builder().with_size(egui::vec2(1280.0, 820.0)).build_eframe(move |cc| {

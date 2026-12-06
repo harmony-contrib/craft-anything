@@ -24,12 +24,16 @@ Project formats, tool identifiers and configuration names remain stable.
 
 For `aarch64-unknown-linux-ohos`, the root consumer must use the same
 `[patch.crates-io]` entries as this workspace: egui 0.37 at
-`42760ab8470178ea3a955a194dad0a3ecadfb26f` from `richerfu/egui`, and winit at
-`fe8cbb2e689b519b9282bc29b84c8ea6bc9df313` from `richerfu/winit`. Cargo does not
+`19a7f5cdc23ee37454baa4a8656a153d30fe7866` from `richerfu/egui`, and winit at
+`3b4a92749d0a167665c1805f0db9138b177e4ba8` from `richerfu/winit`. Cargo does not
 inherit patches from git dependencies. The host owns the OpenHarmony ability,
-window, application data directories and native services.
+window, application data directories and native services. Before creating the
+session or AI hub, an embedded host can call
+`craft_anything_engine::settings::set_config_dir(Some(directory))` to place
+process-wide settings and logs in its sandbox. Passing `None` restores normal
+directory lookup. A directory locked by a Nightly launch takes precedence.
 
-Desktop dialogs, clipboard image reads, accessibility integration and the Linux
+Desktop updates, file dialogs, clipboard image reads, accessibility integration and the Linux
 desktop keyring are excluded on OHOS. The host can open granted paths through
 `CraftApp::open_path`, supply pictures through `attach` or `add_pictures`, and save
 `report::markdown` through the engine's `core_report_save` tool. Desktop-only UI
