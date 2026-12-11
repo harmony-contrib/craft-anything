@@ -124,7 +124,9 @@ impl Session {
     /// new projects) instead of this computer's own folders: for tests, and anything that must not
     /// touch the person's setup.
     pub fn isolated(dir: &std::path::Path) -> Self {
-        let mut settings = Settings::default();
+        // Start from what was saved there, so a second launch keeps the first-run answer, mode,
+        // theme and plugins; only the storage folders are pinned inside `dir`.
+        let mut settings = Settings::load_from(&dir.join("config.toml"));
         settings.engines.store_dir = Some(dir.join("engines"));
         settings.projects_dir = Some(dir.join("projects"));
         Session { settings, config_dir: Some(dir.to_path_buf()), ..Default::default() }
@@ -773,5 +775,25 @@ mod tests {
         session.open_project(project).unwrap();
         assert_eq!(session.target(&id_a).unwrap().annotations.names.get(&0x1004).map(String::as_str), Some("edited_in_memory"));
         assert!(!session.target(&id_a).unwrap().annotations.names.contains_key(&0x1000));
+    }
+
+    /// An isolated session keeps the saved `config.toml` (so the first-run wizard stays done)
+    /// while its engine store and new-project folder still point inside the isolated directory.
+    #[test]
+    fn isolated_session_loads_saved_settings() {
+        let dir = crate::testing::temp_dir();
+        std::fs::write(
+            dir.join("config.toml"),
+            "version = 3\nmode = \"experienced\"\ntheme = \"studio-light\"\nfirst_run_done = true\n\n[engines]\nstore_dir = \"/elsewhere/engines\"\n",
+        )
+        .unwrap();
+
+        let session = Session::isolated(&dir);
+
+        assert!(session.settings.first_run_done, "first_run_done comes from config.toml, not defaults");
+        assert_eq!(session.settings.mode, crate::settings::Mode::Experienced);
+        assert_eq!(session.settings.theme, "studio-light");
+        assert_eq!(session.settings.engines.store_dir.as_deref(), Some(dir.join("engines").as_path()));
+        assert_eq!(session.settings.projects_dir.as_deref(), Some(dir.join("projects").as_path()));
     }
 }
