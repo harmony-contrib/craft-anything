@@ -598,7 +598,13 @@ impl egui::Widget for Button<'_> {
         // Taller than its size only when the label is (a zoomed or fallback font).
         let wanted = Vec2::new(galley.size().x + icon_w + size.pad_x() * 2.0, (galley.size().y + theme::space::SM).max(size.height()));
         let wanted = if wide { Vec2::new(wanted.x.max(ui.available_width()), wanted.y) } else { wanted };
-        let (rect, resp) = ui.allocate_exact_size(wanted, if enabled { Sense::click() } else { Sense::hover() });
+        let (rect, allocated) = ui.allocate_exact_size(wanted, if enabled { Sense::click() } else { Sense::hover() });
+        // A disabled button answers as disabled, so `on_disabled_hover_text` can say what is missing.
+        let resp = if enabled {
+            allocated
+        } else {
+            ui.interact_opt(rect, allocated.id, Sense::hover(), egui::InteractOptions { enabled: false, ..Default::default() })
+        };
         let h = if enabled { hover_t(ui, &resp) } else { 0.0 };
         let down = enabled && resp.is_pointer_button_down_on();
         let clear = Color32::TRANSPARENT;

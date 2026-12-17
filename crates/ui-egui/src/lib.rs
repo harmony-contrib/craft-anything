@@ -1133,6 +1133,31 @@ impl CraftApp {
         self.settings.first_run_done = true;
         self.settings_changed();
         self.state.screen = Screen::Home;
+        // The choice is written at once: the delayed background save would come too late if the
+        // app is force-stopped right after Skip setup, and the next start would show the wizard again.
+        self.save_settings_now();
+    }
+
+    /// Push settings into the session and write them to disk before returning. Used for a choice
+    /// the user can force-stop right after; a failure stays pending for the next save.
+    fn save_settings_now(&mut self) {
+        let Some(mut session) = self.engine.try_session() else { return };
+        self.settings.ai = session.settings.ai.clone();
+        session.settings = self.settings.clone();
+        drop(session);
+        self.settings_dirty = false;
+        self.save_due = None;
+        self.view_dirty = true;
+        if !self.persist {
+            return;
+        }
+        let Some(session) = self.engine.try_session() else { return };
+        let saved = session.settings.save();
+        drop(session);
+        if let Err(e) = saved {
+            log::error!("Couldn't save settings: {}", e.message);
+            self.toast(settings_ui::settings_not_saved(&e), true);
+        }
     }
 
     // ---- session snapshot -------------------------------------------------------------------
@@ -2854,7 +2879,7 @@ impl CraftApp {
                 home::dismiss(self);
             } else if self.state.settings_open {
                 self.state.settings_open = false;
-            } else if !matches!(self.state.screen, Screen::Home | Screen::Workbench) && !self.text_was_focused {
+            } else if self.state.screen != Screen::Home && !self.text_was_focused {
                 // Back to Home, unless Esc was meant for a text field. egui has already let go of
                 // the field's focus this frame, so ask the last one; the field keeps its text,
                 // and a second Esc, with nothing focused, goes home.
