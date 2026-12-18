@@ -655,7 +655,7 @@ impl CraftApp {
     /// needed).
     pub fn open_preview(&mut self, ctx: &egui::Context) {
         if let Some(url) = self.preview_url() {
-            ctx.open_url(egui::OpenUrl::new_tab(url));
+            self.open_external_url(ctx, &url);
         } else if let Some(ws) = &self.workspace {
             let root = ws.root.clone();
             self.act("project_preview", serde_json::json!({"project": root}), tr("Preview the website"));

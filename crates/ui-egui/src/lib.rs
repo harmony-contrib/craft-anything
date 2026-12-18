@@ -9,6 +9,8 @@
 
 mod branding;
 pub use branding::Branding;
+pub mod services;
+pub use services::{FileDialogAnswer, FileDialogFilter, FileDialogFn, FileDialogRequest, OpenUrlFn, Services};
 
 pub mod activity_box;
 pub mod approvals;
@@ -518,9 +520,22 @@ struct FirstFrames {
     done: Box<dyn FnOnce() + Send>,
 }
 
+enum PendingDialogKind {
+    Pick(Pick),
+    ExportReport { md: String },
+}
+
+struct PendingFileDialog {
+    rx: std::sync::mpsc::Receiver<FileDialogAnswer>,
+    kind: PendingDialogKind,
+}
+
 pub struct CraftApp {
     /// Optional identity supplied by an embedding application.
     pub branding: Option<Branding>,
+    /// Optional platform services supplied by an embedding host (non-blocking file dialogs, URL opener).
+    pub services: Services,
+    pending_file_dialogs: Vec<PendingFileDialog>,
     #[cfg(all(not(target_arch = "wasm32"), not(target_env = "ohos")))]
     pub(crate) updates: updates::Updates,
     pub engine: Arc<Engine>,
@@ -748,6 +763,8 @@ impl CraftApp {
             #[cfg(all(not(target_arch = "wasm32"), not(target_env = "ohos")))]
             updates: Default::default(),
             branding: None,
+            services: Services::default(),
+            pending_file_dialogs: Vec::new(),
             engine,
             hub,
             state: UiState::default(),
@@ -859,6 +876,21 @@ impl CraftApp {
             app.toast(said, true);
         }
         app
+    }
+
+    /// Attach platform services supplied by an embedding host (non-blocking file dialogs, URL opener).
+    pub fn with_services(mut self, services: Services) -> Self {
+        self.services = services;
+        self
+    }
+
+    /// Open `url` through the host's [`Services::open_url`] callback when installed, else via egui.
+    pub fn open_external_url(&self, ctx: &egui::Context, url: &str) {
+        if let Some(open) = &self.services.open_url {
+            open(url);
+        } else {
+            ctx.open_url(egui::OpenUrl::new_tab(url));
+        }
     }
 
     /// Fonts and image loaders; call once with the egui context.
@@ -1475,9 +1507,54 @@ impl CraftApp {
         });
     }
 
-    /// Show a native file dialog on a worker thread.
+    fn file_dialog_request(&self, pick: Pick) -> FileDialogRequest {
+        const PICTURES: &[&str] = &["png", "jpg", "jpeg", "webp", "gif"];
+        const VIDEOS: &[&str] = &["mp4", "webm", "mov"];
+        match pick {
+            Pick::Pictures => FileDialogRequest::OpenFile {
+                title: tr("Pictures of the original"),
+                filters: vec![FileDialogFilter::new(tr("Pictures"), PICTURES)],
+                multiple: true,
+            },
+            Pick::Attach => {
+                let both: Vec<&str> = PICTURES.iter().chain(VIDEOS).copied().collect();
+                FileDialogRequest::OpenFile {
+                    title: tr("Attach pictures or videos"),
+                    filters: vec![
+                        FileDialogFilter::new(tr("Pictures and videos"), &both),
+                        FileDialogFilter::new(tr("Pictures"), PICTURES),
+                        FileDialogFilter::new(tr("Videos"), VIDEOS),
+                    ],
+                    multiple: true,
+                }
+            }
+            Pick::OpenFile => FileDialogRequest::OpenFile { title: tr("Open an app or file"), filters: Vec::new(), multiple: false },
+            Pick::OpenFolder => FileDialogRequest::OpenFolder { title: tr("Open a folder or app bundle") },
+            Pick::GhidraDir => FileDialogRequest::OpenFolder { title: tr("Where is Ghidra installed?") },
+            Pick::TargetFile => FileDialogRequest::OpenFile { title: tr("Pick the app, game or file to rebuild"), filters: Vec::new(), multiple: false },
+            Pick::TargetFolder => FileDialogRequest::OpenFolder { title: tr("Pick the app or game folder") },
+            Pick::ProjectsDir => FileDialogRequest::OpenFolder { title: tr("Where should new projects go?") },
+            Pick::ProjectFolder => FileDialogRequest::OpenFolder { title: tr("Pick the folder for this project") },
+            Pick::OwnProject => FileDialogRequest::OpenFolder { title: tr("Pick your project's folder") },
+            Pick::ExtraProjectsDir => FileDialogRequest::OpenFolder { title: tr("Pick a folder with projects in it") },
+            Pick::GameFolder => FileDialogRequest::OpenFolder { title: tr("Pick the game's folder") },
+            Pick::SavePicture => FileDialogRequest::SaveFile {
+                title: tr("Save the picture"),
+                suggested_name: game_files::suggested_name(self),
+                filters: vec![FileDialogFilter::new("PNG", &["png"])],
+            },
+            Pick::AgentProgram => FileDialogRequest::OpenFile { title: tr("Where is the program?"), filters: Vec::new(), multiple: false },
+        }
+    }
+
+    /// Show a native file dialog without blocking the UI thread.
     pub fn pick(&mut self, pick: Pick) {
         if self.headless {
+            return;
+        }
+        if let Some(dialog) = &self.services.file_dialog {
+            let rx = dialog(self.file_dialog_request(pick));
+            self.pending_file_dialogs.push(PendingFileDialog { rx, kind: PendingDialogKind::Pick(pick) });
             return;
         }
         #[cfg(target_env = "ohos")]
@@ -1923,15 +2000,25 @@ impl CraftApp {
     // ---- report -----------------------------------------------------------------------------
 
     pub fn export_report(&mut self) {
-        #[cfg(all(not(target_arch = "wasm32"), not(target_env = "ohos")))]
-        let md = report::markdown(&self.state.chat, self.view.active_target(), self.view.clean_room);
         if self.headless {
             return;
         }
+        let md = report::markdown(&self.state.chat, self.view.active_target(), self.view.clean_room);
+        let name = self.view.active_target().map(|t| format!("{} report.md", t.name)).unwrap_or_else(|| format!("{} report.md", self.display_name()));
+        if let Some(dialog) = &self.services.file_dialog {
+            let rx = dialog(FileDialogRequest::SaveFile {
+                title: tr("Save the report"),
+                suggested_name: name,
+                filters: vec![FileDialogFilter::new("Markdown", &["md"])],
+            });
+            self.pending_file_dialogs.push(PendingFileDialog { rx, kind: PendingDialogKind::ExportReport { md } });
+            return;
+        }
         #[cfg(target_env = "ohos")]
-        self.toast(i18n::trf("{name} isn't available yet in this build.", &[("name", &tr("Export report"))]), true);
-        #[cfg(all(not(target_arch = "wasm32"), not(target_env = "ohos")))]
-        let name = self.view.active_target().map(|t| format!("{} report.md", t.name)).unwrap_or_else(|| "Craft Anything report.md".into());
+        {
+            let _ = (md, name);
+            self.toast(i18n::trf("{name} isn't available yet in this build.", &[("name", &tr("Export report"))]), true);
+        }
         #[cfg(all(not(target_arch = "wasm32"), not(target_env = "ohos")))]
         let engine = self.engine.clone();
         #[cfg(all(not(target_arch = "wasm32"), not(target_env = "ohos")))]
@@ -1946,6 +2033,78 @@ impl CraftApp {
             engine.call("core_report_save", params, CallOptions::new(Caller::Ui)).map_err(|e| e.message)?;
             Ok(Done::Wrote { what: "report".into(), path: Some(path) })
         });
+    }
+
+    /// Drain completed non-blocking host file dialogs without blocking the UI thread.
+    pub fn poll_file_dialogs(&mut self) {
+        if self.pending_file_dialogs.is_empty() {
+            return;
+        }
+        let mut still_pending = Vec::new();
+        let mut completed = Vec::new();
+        for dialog in std::mem::take(&mut self.pending_file_dialogs) {
+            match dialog.rx.try_recv() {
+                Ok(answer) => completed.push((dialog.kind, answer)),
+                Err(std::sync::mpsc::TryRecvError::Empty) => still_pending.push(dialog),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
+            }
+        }
+        self.pending_file_dialogs = still_pending;
+        for (kind, answer) in completed {
+            match answer {
+                Err(error) => self.toast(error, true),
+                Ok(paths) => match kind {
+                    PendingDialogKind::Pick(Pick::Pictures) => self.add_pictures(paths),
+                    PendingDialogKind::Pick(Pick::Attach) => self.attach(paths),
+                    PendingDialogKind::Pick(pick) => self.apply_picked(pick, paths.into_iter().next()),
+                    PendingDialogKind::ExportReport { md } => {
+                        if let Some(path) = paths.into_iter().next() {
+                            let engine = self.engine.clone();
+                            self.jobs.spawn("Export report", true, move |_| {
+                                let params = json!({"path": path.display().to_string(), "text": md});
+                                engine.call("core_report_save", params, CallOptions::new(Caller::Ui)).map_err(|e| e.message)?;
+                                Ok(Done::Wrote { what: "report".into(), path: Some(path) })
+                            });
+                        }
+                    }
+                },
+            }
+        }
+    }
+
+    fn apply_picked(&mut self, pick: Pick, path: Option<PathBuf>) {
+        if let Some(path) = path {
+            match pick {
+                Pick::OpenFile | Pick::OpenFolder => self.open_path_with(path, self.state.screen != Screen::Workbench),
+                Pick::GhidraDir => {
+                    self.settings.engines.ghidra.install_dir = Some(path);
+                    self.settings_changed();
+                }
+                Pick::TargetFile | Pick::TargetFolder => {
+                    self.state.make.target = craft_anything_engine::workspace::TargetRef::Local { path: path.clone() };
+                    self.state.make.game = pick == Pick::TargetFolder;
+                    self.state.make.editing_url = false;
+                    self.state.make.builder = None;
+                    self.detect_game_engine(path);
+                }
+                Pick::ProjectsDir => {
+                    self.settings.projects_dir = Some(path);
+                    self.settings_changed();
+                    self.refresh_projects();
+                }
+                Pick::ProjectFolder => folders::picked(self, path),
+                Pick::OwnProject => folders::picked_own(self, path),
+                Pick::ExtraProjectsDir => self.add_project_folder(path),
+                Pick::GameFolder => game_files::folder_picked(self, path),
+                Pick::SavePicture => game_files::save_to(self, path),
+                Pick::AgentProgram => {
+                    if let Some(name) = self.picking_program_for.take() {
+                        self.set_agent_program(&name, Some(path.display().to_string()));
+                    }
+                } // Several files: these come back as Done::Pictures / Done::ToAttach.
+                Pick::Pictures | Pick::Attach => {}
+            }
+        }
     }
 
     // ---- results ----------------------------------------------------------------------------
@@ -2301,40 +2460,7 @@ impl CraftApp {
                     self.toast(e.for_people(), true);
                 }
             },
-            Done::Picked { pick, path } => {
-                if let Some(path) = path {
-                    match pick {
-                        Pick::OpenFile | Pick::OpenFolder => self.open_path_with(path, self.state.screen != Screen::Workbench),
-                        Pick::GhidraDir => {
-                            self.settings.engines.ghidra.install_dir = Some(path);
-                            self.settings_changed();
-                        }
-                        Pick::TargetFile | Pick::TargetFolder => {
-                            self.state.make.target = craft_anything_engine::workspace::TargetRef::Local { path: path.clone() };
-                            self.state.make.game = pick == Pick::TargetFolder;
-                            self.state.make.editing_url = false;
-                            self.state.make.builder = None;
-                            self.detect_game_engine(path);
-                        }
-                        Pick::ProjectsDir => {
-                            self.settings.projects_dir = Some(path);
-                            self.settings_changed();
-                            self.refresh_projects();
-                        }
-                        Pick::ProjectFolder => folders::picked(self, path),
-                        Pick::OwnProject => folders::picked_own(self, path),
-                        Pick::ExtraProjectsDir => self.add_project_folder(path),
-                        Pick::GameFolder => game_files::folder_picked(self, path),
-                        Pick::SavePicture => game_files::save_to(self, path),
-                        Pick::AgentProgram => {
-                            if let Some(name) = self.picking_program_for.take() {
-                                self.set_agent_program(&name, Some(path.display().to_string()));
-                            }
-                        } // Several files: these come back as Done::Pictures / Done::ToAttach.
-                        Pick::Pictures | Pick::Attach => {}
-                    }
-                }
-            }
+            Done::Picked { pick, path } => self.apply_picked(pick, path),
             Done::Pictures(files) => self.add_pictures(files),
             Done::ToAttach(files) => self.attach(files),
             Done::Pasted { project, files, refused } => self.pasted(project, files, refused),
@@ -2452,8 +2578,9 @@ impl CraftApp {
             self.applied_theme = Some(want);
         }
         self.take_finished_jobs();
+        self.poll_file_dialogs();
         if let Some(url) = self.open_url.take() {
-            ctx.open_url(egui::OpenUrl::new_tab(url));
+            self.open_external_url(ctx, &url);
         }
         guard("conversation", || self.poll_conversation());
         guard("rebuild", || self.poll_run());
@@ -3691,5 +3818,66 @@ mod backend_snapshot_tests {
             app2.state.chat.iter().any(|item| matches!(item, ChatItem::User(t) if t == "First workbench")),
             "switching conversation mode must not clear existing chat history"
         );
+    }
+
+    #[test]
+    fn services_file_dialog_handles_picks_export_and_errors_without_blocking() {
+        let dir = tempfile::tempdir().unwrap();
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<FileDialogRequest>::new()));
+        let answers = Arc::new(std::sync::Mutex::new(std::collections::VecDeque::<FileDialogAnswer>::new()));
+        let seen_hook = Arc::clone(&seen);
+        let answers_hook = Arc::clone(&answers);
+
+        let session = craft_anything_engine::Session::isolated(dir.path());
+        let engine = Engine::shared(session, Vec::new());
+        let hub = Arc::new(AiHub::new(engine.clone()));
+        let mut app = CraftApp::new(engine, hub).with_services(Services {
+            file_dialog: Some(Box::new(move |req| {
+                seen_hook.lock().unwrap().push(req);
+                let (tx, rx) = std::sync::mpsc::channel();
+                if let Some(answer) = answers_hook.lock().unwrap().pop_front() {
+                    let _ = tx.send(answer);
+                }
+                rx
+            })),
+            ..Default::default()
+        });
+        app.headless = false;
+        app.persist = false;
+
+        let chosen_projects = dir.path().join("my-projects");
+        answers.lock().unwrap().push_back(Ok(vec![chosen_projects.clone()]));
+        app.pick(Pick::ProjectsDir);
+        app.poll_file_dialogs();
+        assert_eq!(app.settings.projects_dir.as_ref(), Some(&chosen_projects));
+        assert!(matches!(seen.lock().unwrap().last(), Some(FileDialogRequest::OpenFolder { .. })));
+
+        answers.lock().unwrap().push_back(Err("dialog denied".into()));
+        app.pick(Pick::OpenFile);
+        app.poll_file_dialogs();
+        assert!(app.state.toasts.iter().any(|(msg, err)| *err && msg == "dialog denied"));
+        assert!(matches!(seen.lock().unwrap().last(), Some(FileDialogRequest::OpenFile { multiple: false, .. })));
+
+        let report_path = dir.path().join("out.md");
+        answers.lock().unwrap().push_back(Ok(vec![report_path.clone()]));
+        app.export_report();
+        app.poll_file_dialogs();
+        assert!(matches!(seen.lock().unwrap().last(), Some(FileDialogRequest::SaveFile { suggested_name, .. }) if suggested_name.ends_with("report.md")));
+    }
+
+    #[test]
+    fn services_open_url_delegates_to_host_callback() {
+        let dir = tempfile::tempdir().unwrap();
+        let opened = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let opened_hook = Arc::clone(&opened);
+
+        let session = craft_anything_engine::Session::isolated(dir.path());
+        let engine = Engine::shared(session, Vec::new());
+        let hub = Arc::new(AiHub::new(engine.clone()));
+        let app = CraftApp::new(engine, hub)
+            .with_services(Services { open_url: Some(Box::new(move |url| opened_hook.lock().unwrap().push(url.to_owned()))), ..Default::default() });
+        let ctx = egui::Context::default();
+        app.open_external_url(&ctx, "https://example.com/docs");
+        assert_eq!(opened.lock().unwrap().as_slice(), ["https://example.com/docs"]);
     }
 }

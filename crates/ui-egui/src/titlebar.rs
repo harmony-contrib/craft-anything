@@ -11,8 +11,8 @@ use craft_anything_engine::Mode;
 use egui::viewport::ResizeDirection;
 use egui::{RichText, Ui, Vec2};
 
-/// macOS draws its own window buttons, frame and resize edges (#20).
-pub const NATIVE_FRAME: bool = cfg!(target_os = "macos");
+/// macOS and OpenHarmony draw their own window buttons, frame and resize edges (#20).
+pub const NATIVE_FRAME: bool = cfg!(any(target_os = "macos", target_env = "ohos"));
 /// Height of the custom title bar. On macOS it matches the system's title bar, so its window
 /// buttons sit centred in it.
 pub const HEIGHT: f32 = if NATIVE_FRAME { 32.0 } else { 40.0 };
@@ -27,7 +27,7 @@ const NATIVE_BUTTONS_WIDTH: f32 = 84.0;
 /// (Cmd − / Cmd =), like the system's window buttons beside it, so every size in it is divided by
 /// the zoom and only the rest of the window zooms. Sizes, not a scaled layer, keep text sharp.
 fn scale(ctx: &egui::Context) -> f32 {
-    if NATIVE_FRAME { 1.0 / ctx.zoom_factor() } else { 1.0 }
+    if cfg!(target_os = "macos") { 1.0 / ctx.zoom_factor() } else { 1.0 }
 }
 
 /// The title bar across the top of the window.
@@ -131,14 +131,17 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
     let ctx = ui.ctx().clone();
     let s = scale(&ctx);
     let bar = ui.max_rect();
-    // Empty parts of the bar move the window and double-click maximises. This is registered
-    // before the controls, so they get their own clicks.
-    let drag = ui.interact(bar, ui.scope_id().with("titlebar-drag"), egui::Sense::click_and_drag());
-    if edge_at(&ctx).is_none() && drag.drag_started_by(egui::PointerButton::Primary) {
-        ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
-    }
-    if drag.double_clicked() {
-        ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized(&ctx)));
+    // Empty parts of the bar move the window and double-click maximises. On OpenHarmony the OS
+    // draws its own native title bar above the app surface, so skip redundant window-drag chrome.
+    #[cfg(not(target_env = "ohos"))]
+    {
+        let drag = ui.interact(bar, ui.scope_id().with("titlebar-drag"), egui::Sense::click_and_drag());
+        if edge_at(&ctx).is_none() && drag.drag_started_by(egui::PointerButton::Primary) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+        }
+        if drag.double_clicked() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized(&ctx)));
+        }
     }
     ui.painter().hline(bar.x_range(), bar.bottom() - 0.5 * s, egui::Stroke::new(s, t.separator));
     // A download anywhere in the app fills the bottom edge of the bar, on every screen.
@@ -151,10 +154,11 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
         ui.spacing_mut().item_spacing.x = theme::space::SM * s;
         // Room for macOS's buttons, kept in full screen too: they slide back in when the pointer
         // reaches the top of the screen, and land there instead of over the app mark.
-        ui.add_space(if NATIVE_FRAME { NATIVE_BUTTONS_WIDTH } else { 12.0 } * s);
+        ui.add_space(if cfg!(target_os = "macos") { NATIVE_BUTTONS_WIDTH } else { 12.0 } * s);
         if ui.add(app.brand_icon(22.0 * s).sense(egui::Sense::click())).on_hover_text(tr("Home")).clicked() {
             app.state.screen = Screen::Home;
         }
+        #[cfg(not(target_env = "ohos"))]
         ui.label(theme::label_text(app.display_name(), theme::LABEL * s).color(t.text).strong());
         let in_project = app.state.screen == Screen::Project;
         let project = if in_project { app.workspace.as_ref().map(|w| w.manifest.name.clone()) } else { app.view.project.clone() };

@@ -87,7 +87,7 @@ impl CraftApp {
                 })
             }
             _ => {
-                ctx.open_url(egui::OpenUrl::new_tab(game::download_page(b)));
+                self.open_external_url(ctx, game::download_page(b));
                 return;
             }
         };
@@ -293,7 +293,7 @@ pub fn ghidra_modal(app: &mut CraftApp, ui: &mut Ui, close: &mut bool) {
     } else {
         body(ui, trf("It isn't on this computer yet. Install Ghidra {version} from its release page, then choose its folder.", &[("version", get::VERSION)]));
         if widgets::link(ui, "Open Ghidra's release page").clicked() {
-            ui.ctx().open_url(egui::OpenUrl::new_tab(get::PAGE));
+            app.open_external_url(ui.ctx(), get::PAGE);
         }
     }
     if !ready && downloading.is_none() {
@@ -623,7 +623,7 @@ pub fn assets_modal(app: &mut CraftApp, ui: &mut Ui, close: &mut bool) {
     );
     ui.add_space(theme::space::MD);
     let fal = fal::Fal::default();
-    keys_link(ui, &fal);
+    keys_link(app, ui, &fal);
     ui.add_space(theme::space::SM);
     if let Some(key) = key_field(app, ui, &fal, "Save") {
         *close = true;
@@ -659,11 +659,11 @@ impl AssetPrices {
 }
 
 /// "Get a key at …" for a provider that says where.
-fn keys_link(ui: &mut Ui, provider: &dyn AssetProvider) {
+fn keys_link(app: &CraftApp, ui: &mut Ui, provider: &dyn AssetProvider) {
     if let Some(page) = provider.keys_page()
         && widgets::link_sized(ui, &trf("Get a key at {name}", &[("name", provider.name())]), theme::SMALL).clicked()
     {
-        ui.ctx().open_url(egui::OpenUrl::new_tab(page));
+        app.open_external_url(ui.ctx(), page);
     }
 }
 
@@ -702,7 +702,7 @@ pub fn assets_settings(app: &mut CraftApp, ui: &mut Ui) {
                 if let Some(key) = key_field(app, ui, provider.as_ref(), "Save") {
                     app.save_asset_key(provider.id().into(), key);
                 }
-                keys_link(ui, provider.as_ref());
+                keys_link(app, ui, provider.as_ref());
             }
         });
     }
@@ -998,7 +998,7 @@ pub fn modal(app: &mut CraftApp, ui: &mut Ui, b: Builder, close: &mut bool) {
     match act {
         Some(Action::Download) => app.get_engine(b, ui.ctx()),
         Some(Action::OpenApp(_)) => open_app(app, b),
-        Some(Action::OpenPage(url)) => ui.ctx().open_url(egui::OpenUrl::new_tab(url)),
+        Some(Action::OpenPage(url)) => app.open_external_url(ui.ctx(), url),
         None => {}
     }
 
