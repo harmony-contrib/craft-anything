@@ -30,6 +30,26 @@ fn scale(ctx: &egui::Context) -> f32 {
     if cfg!(target_os = "macos") { 1.0 / ctx.zoom_factor() } else { 1.0 }
 }
 
+/// Whether the top bar is drawn. On desktop it is always shown because it is the window's title
+/// bar; on OpenHarmony the OS draws its own native title bar, so we hide this strip on first run
+/// and on sidebar screens, keeping it only as the Advanced Workbench toolbar.
+pub(crate) fn shown(app: &CraftApp) -> bool {
+    #[cfg(target_env = "ohos")]
+    {
+        shown_on_ohos(app.settings.first_run_done, app.beginner(), app.state.screen)
+    }
+    #[cfg(not(target_env = "ohos"))]
+    {
+        let _ = app;
+        true
+    }
+}
+
+#[cfg(any(target_env = "ohos", test))]
+fn shown_on_ohos(first_run_done: bool, beginner: bool, screen: Screen) -> bool {
+    first_run_done && !beginner && screen == Screen::Workbench
+}
+
 /// The title bar across the top of the window.
 pub fn bar(app: &mut CraftApp, ui: &mut Ui) {
     let t = Tokens::get(ui.ctx());
@@ -155,11 +175,17 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
         // Room for macOS's buttons, kept in full screen too: they slide back in when the pointer
         // reaches the top of the screen, and land there instead of over the app mark.
         ui.add_space(if cfg!(target_os = "macos") { NATIVE_BUTTONS_WIDTH } else { 12.0 } * s);
-        if ui.add(app.brand_icon(22.0 * s).sense(egui::Sense::click())).on_hover_text(tr("Home")).clicked() {
+        #[cfg(target_env = "ohos")]
+        if icons::button_box(ui, "house", CONTROL * s, false, "Home").clicked() {
             app.state.screen = Screen::Home;
         }
         #[cfg(not(target_env = "ohos"))]
-        ui.label(theme::label_text(app.display_name(), theme::LABEL * s).color(t.text).strong());
+        {
+            if ui.add(app.brand_icon(22.0 * s).sense(egui::Sense::click())).on_hover_text(tr("Home")).clicked() {
+                app.state.screen = Screen::Home;
+            }
+            ui.label(theme::label_text(app.display_name(), theme::LABEL * s).color(t.text).strong());
+        }
         let in_project = app.state.screen == Screen::Project;
         let project = if in_project { app.workspace.as_ref().map(|w| w.manifest.name.clone()) } else { app.view.project.clone() };
         let target = if in_project { None } else { app.view.active_target().map(|t| (t.name.clone(), t.kind)) };
@@ -374,5 +400,20 @@ fn backend_picker(app: &mut CraftApp, ui: &mut Ui) {
         app.state.settings_open = true;
         app.state.settings_tab = crate::state::SettingsTab::Ai;
         app.detect_backends();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ohos_titlebar_only_shows_in_advanced_workbench_after_first_run() {
+        for screen in [Screen::Home, Screen::Ask, Screen::Project, Screen::GameFiles, Screen::Workbench] {
+            assert!(!shown_on_ohos(false, true, screen), "hidden during first run (beginner, {screen:?})");
+            assert!(!shown_on_ohos(false, false, screen), "hidden during first run (advanced, {screen:?})");
+            assert!(!shown_on_ohos(true, true, screen), "hidden in simple mode ({screen:?})");
+            assert_eq!(shown_on_ohos(true, false, screen), screen == Screen::Workbench, "shown in advanced mode only on Workbench ({screen:?})");
+        }
     }
 }

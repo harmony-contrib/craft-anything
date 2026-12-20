@@ -2662,8 +2662,11 @@ impl CraftApp {
         #[cfg(target_os = "macos")]
         menu::update(self, &ctx);
         let t = theme::Tokens::get(&ctx);
-        // The title bar is on every screen: it is how the window moves, resizes and closes.
-        titlebar::bar(self, ui);
+        // The title bar is on every desktop screen: it is how the window moves, resizes and closes.
+        // On OpenHarmony the OS draws the native window title bar, so only show it on the Workbench.
+        if titlebar::shown(self) {
+            titlebar::bar(self, ui);
+        }
         self.stuck_banner(ui, &ctx);
         if !self.settings.first_run_done {
             egui::CentralPanel::default().frame(egui::Frame::new().fill(t.canvas)).show(ui, |ui| guard_ui(ui, "first run", |ui| first_run::show(self, ui)));
@@ -2738,9 +2741,10 @@ impl CraftApp {
         let mut dismiss = None;
         // Where each card keeps room for its close button.
         let mut close_at = Vec::with_capacity(self.state.toasts.len());
+        let toast_top = if titlebar::shown(self) { titlebar::HEIGHT } else { 0.0 } + theme::space::SM;
         egui::Area::new(egui::Id::unique("toasts"))
             .order(egui::Order::Foreground)
-            .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, titlebar::HEIGHT + theme::space::SM))
+            .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, toast_top))
             .interactable(false)
             .fade_in(true)
             .show(ctx, |ui| {
