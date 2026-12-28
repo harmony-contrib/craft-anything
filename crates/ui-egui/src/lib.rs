@@ -1108,6 +1108,7 @@ impl CraftApp {
         if self.settings.mode != mode {
             self.settings.mode = mode;
             self.settings_changed();
+            self.save_settings_now();
             if mode == Mode::Experienced {
                 self.state.screen = Screen::Workbench;
                 self.ensure_rail_loaded();
